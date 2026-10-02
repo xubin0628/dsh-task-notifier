@@ -37,5 +37,14 @@
       ],
       "platform": "web"
     }
+  },
+  "author": "xubin0628",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xubin0628/dsh-task-notifier.git"
+  },
+  "homepage": "https://github.com/xubin0628/dsh-task-notifier#readme",
+  "bugs": {
+    "url": "https://github.com/xubin0628/dsh-task-notifier/issues"
   }
 }
