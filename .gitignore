@@ -1,0 +1,10 @@
+# 运行时/临时产物
+*.log
+*.tmp
+.probe/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

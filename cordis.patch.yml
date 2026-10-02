@@ -1,0 +1,28 @@
+# ============================================================================
+# dsh-task-notifier —— DSH bundle patch（挂载声明）
+# ============================================================================
+# DSH 启动时按 bundle 层栈叠加各插件的 patch，本文件把通知器插件插入当前 profile 的配置树。
+# 安装：在桌面端会话里让 DSH 调用内置 plugin_manager 安装本包即可，无需手工改 profile。
+#
+# 下面 config 段全部是可选覆盖项，删掉任意一行都会回落到 lib/index.js 里的默认值。
+# ============================================================================
+
+- insert:
+    - id: dsh-task-notifier
+      name: dsh-task-notifier
+      config:
+        # —— 通知哪几类事件 ——
+        notifyOnDone: true # 一轮任务跑完（agent/status: running -> idle）
+        notifyOnApproval: true # 需要你批准（approval/request）
+        notifyOnQuestion: true # 需要你回答问题（user-questions/request）
+        notifyOnError: true # 出错 / 失败（agent/error）
+        # —— 过滤与节流 ——
+        includeSubagents: true # 子代理 / teammate 也通知（false = 只通知主会话）
+        suppressDoneAfterError: true # 同一轮已经报过错，就不再补一条"完成"
+        coalesceMs: 1200 # 同键事件在该毫秒窗口内只发一次（防重试 / 并行抖动造成刷屏）
+        # —— 客户端表现（下发给页面，页面侧也可各自覆盖）——
+        sound: true # 提示音
+        systemNotification: true # 系统通知（Windows 通知中心，点击可切回窗口）
+        toastDurationMs: 8000 # 应用内横幅停留毫秒数
+        errorToastDurationMs: 15000 # 出错类横幅停留毫秒数
+        volume: 0.35 # 提示音音量 0~1
