@@ -1,6 +1,6 @@
 {
   "name": "dsh-task-notifier",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH 任务通知器：任务完成 / 需要批准 / 需要你回答 / 出错时，用应用内横幅 + 提示音 + 系统通知提醒你",
   "keywords": [
     "dsh",

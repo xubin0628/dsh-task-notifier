@@ -6,12 +6,18 @@ DSH 任务通知器：**任务完成 / 需要你批准 / 需要你回答 / 出�
 
 | 事件（DSH 公开事件） | 触发条件 | 横幅标题 |
 |---|---|---|
-| `agent/status` | 会话从 `running` 变回 `idle`（一轮跑完） | 任务完成 |
+| `agent/status` | 会话从 `running` 变回 `idle`，**且不是在等你输入** | 任务完成 |
 | `approval/request` | 有工具调用需要你批准（沙箱/权限） | 需要你的批准 |
 | `user-questions/request` | 有工具在等你回答问题 | 需要你的回答 |
 | `agent/error` | 某一步或某一轮出错 | 执行出错 |
 
 两个 waterfall 事件（approval / user-questions）**只做通知，然后原样 `next()` 交回默认流程**，不改变也不拦截既有批准语义；同一轮已经报过错时不再补一条"完成"，避免双响。
+
+**"卡在等你输入"不当作任务完成**：代理停下来等你批准 / 等你回答时，`agent/status` 也会落到 `idle`，
+但那不是跑完了 —— 那种暂停已经由 `approval` / `question` 通知过一次，再补一条"任务完成"会让同一次
+暂停被通知两遍且结论相反。所以 `approval/request` 与 `user-questions/request` 会把该会话标记为
+`awaitingUser`，直到你回复（`agent/inbox/claimed`）或该会话重新 `running` 才清除；被标记期间的
+`running → idle` 不发"完成"。`/status` 会把这个集合列出来，方便排查。
 
 ## 它怎么工作
 
@@ -77,8 +83,11 @@ plugin_manager  remove_bundle  target = dsh-task-notifier
 宿主侧（不需要看页面）：
 
 ```powershell
-# 插件是否活着 + 当前配置 + 已连上的页面数 + 已发通知数
+# 插件是否活着 + 当前配置 + 已连上的页面数 + 已发通知数 + 正卡在等谁输入
 Invoke-RestMethod http://127.0.0.1:19387/dsh-notifier/status
+
+# 回看最近发过哪些通知（排查"到底发了没 / 发了几条 / 是不是误报"）
+Invoke-RestMethod 'http://127.0.0.1:19387/dsh-notifier/recent?limit=20'
 
 # 真的走一遍通知链路：页面会弹横幅 + 响铃 + 系统通知
 Invoke-RestMethod 'http://127.0.0.1:19387/dsh-notifier/test?kind=approval'

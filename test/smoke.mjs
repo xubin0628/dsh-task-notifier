@@ -109,8 +109,8 @@ function body(res) {
 // ── 用例 2：路由注册齐全 ──────────────────────────────────────────────────
 assert.deepEqual(
   [...routes.keys()].sort(),
-  ['/dsh-notifier/client.js', '/dsh-notifier/events', '/dsh-notifier/status', '/dsh-notifier/test'],
-  'all four routes registered',
+  ['/dsh-notifier/client.js', '/dsh-notifier/events', '/dsh-notifier/recent', '/dsh-notifier/status', '/dsh-notifier/test'],
+  'all five routes registered',
 )
 assert.equal(taps.length, 1, 'browser-form tapIndex registered')
 
@@ -237,12 +237,52 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   assert.equal(cross.statusCode, 403, 'cross-site request rejected')
 }
 
-// ── 用例 12：卸载干净 ─────────────────────────────────────────────────────
+// ── 用例 12：卡在"等你输入"上不算任务完成（防误报）────────────────────────
+{
+  const before = notifyCount()
+  fire('api-session/added', { sessionId: 'sess-4', cwd: 'C:\\work\\ask-demo' })
+  fire('agent/status', { agent: { id: 'sess-4' }, status: 'running' })
+
+  await Promise.all(fire(
+    'user-questions/request',
+    { questions: [{ id: 'q9', question: '继续吗？' }], agent: { id: 'sess-4' }, wait: { callId: 'call-q9' } },
+    async () => ({ answers: [] }),
+  ))
+  assert.equal(notifyCount(), before + 1, 'question notified')
+
+  // 卡住等你回答时的 running -> idle，不能再补一条"任务完成"
+  fire('agent/status', { agent: { id: 'sess-4' }, status: 'idle' })
+  assert.equal(notifyCount(), before + 1, 'pause for user input is NOT reported as done')
+
+  // 你回答了 → 回合重新跑起来 → 真正结束，这时必须报"完成"
+  fire('agent/inbox/claimed', { agent: { id: 'sess-4' }, turn: 2 })
+  fire('agent/status', { agent: { id: 'sess-4' }, status: 'running' })
+  fire('agent/status', { agent: { id: 'sess-4' }, status: 'idle' })
+  assert.equal(notifyCount(), before + 2, 'real completion after the answer is still notified')
+}
+
+// ── 用例 13：/recent 能回看最近发过什么 ───────────────────────────────────
+{
+  const res = fakeRes()
+  await routes.get('/dsh-notifier/recent').handler(fakeReq({ url: '/dsh-notifier/recent?limit=5' }), res)
+  const parsed = JSON.parse(body(res))
+  assert.ok(Array.isArray(parsed.events), 'recent returns an array')
+  assert.equal(parsed.events.length, 5, 'limit honoured')
+  assert.ok(parsed.events.some((e) => e.kind === 'question'), 'recent keeps the question event')
+  assert.ok(parsed.total >= parsed.events.length, 'total reported')
+
+  const status = fakeRes()
+  await routes.get('/dsh-notifier/status').handler(fakeReq({ url: '/dsh-notifier/status' }), status)
+  assert.ok(Array.isArray(JSON.parse(body(status)).awaitingUser), 'status exposes awaitingUser for debugging')
+}
+
+// ── 用例 14：卸载干净 ─────────────────────────────────────────────────────
 {
   for (const off of disposers) off()
   assert.equal((handlers.get('approval/request') || []).length, 0, 'approval listener removed on dispose')
+  assert.equal((handlers.get('agent/inbox/claimed') || []).length, 0, 'inbox listener removed on dispose')
   assert.equal(routes.size, 0, 'routes removed on dispose')
   assert.equal(sse.ended, true, 'SSE connections closed on dispose')
 }
 
-console.log('smoke: all 12 cases passed')
+console.log('smoke: all 14 cases passed')
