@@ -19,14 +19,33 @@ DSH 任务通知器：**任务完成 / 需要你批准 / 需要你回答 / 出�
 `awaitingUser`，直到你回复（`agent/inbox/claimed`）或该会话重新 `running` 才清除；被标记期间的
 `running → idle` 不发"完成"。`/status` 会把这个集合列出来，方便排查。
 
+## 设置页：通知
+
+插件在 **设置 → 左侧导航**里注册了一个「通知」页（客户端插件的 `settings.section` 槽位），可以自由配置：
+
+| 分组 | 可配置项 |
+|---|---|
+| 通知哪些事 | 总开关；任务完成 / 需要我批准 / 需要我回答 / 出错失败 四个独立开关；是否包含子代理 |
+| 怎么提醒我 | 应用内横幅；系统通知；横幅停留秒数 |
+| 提示音 | 提示音开关；音色（清脆 / 铃铛 / 水滴 / 脉冲 / 静音）+ **试听**；音量滑块（0–100%，实时生效） |
+
+- 设置存在浏览器 `localStorage`（键 `dsh-task-notifier:settings:v1`），**改完立即生效，不需要重启客户端**。
+- 音色只改变音品（波形 / 包络 / 八度），四类事件仍用不同音高区分，所以换了音色也听得出是哪一类。
+- `cordis.patch.yml` 里的 `config` 只作为**初始默认值**：只有当你从没在设置页里改过时才生效；
+  一旦动过任何一项，就以设置页为准。
+
 ## 它怎么工作
 
 ```
-宿主进程 (lib/index.js)                         页面 (assets/notifier-client.js)
-  ├─ 订阅 4 个事件                                    ├─ EventSource('/dsh-notifier/events')
-  ├─ webServer 注册 4 条路由  ──── SSE ─────────────► ├─ 应用内横幅（Shadow DOM，样式隔离）
-  └─ webserver/index-inject 注入 <script> ──────────► ├─ 提示音（WebAudio 合成，无音频资源）
-                                                     └─ 系统通知（页面 Notification API）
+宿主进程 (lib/index.js)                     页面半区 A (assets/notifier-client.js)
+  ├─ 订阅 4 个事件                        ┌─► ├─ EventSource('/dsh-notifier/events')
+  ├─ webServer 注册 4 条路由 ─── SSE ─────┘   ├─ 应用内横幅（Shadow DOM，样式隔离）
+  └─ webserver/index-inject 注入 <script> ──► ├─ 提示音（WebAudio 合成，无音频资源）
+                                              └─ 系统通知（页面 Notification API）
+                                                    ▲
+页面半区 B (lib/client.js) ── 设置页「通知」────────┘
+  dsh.client 声明的客户端插件，注册进 settings.section；
+  改动写 localStorage 并广播事件，半区 A 立即生效（试听也走事件，音色合成只有一份实现）
 ```
 
 注入走**两条并存**的通道：
@@ -118,17 +137,19 @@ node test/smoke.mjs
 | 你改了 | 怎么生效 | 为什么 |
 |---|---|---|
 | `assets/notifier-client.js` | 刷新页面（F5）即可 | 宿主每次请求 `/dsh-notifier/client.js` 都按 mtime 重读文件 |
+| `lib/client.js`（设置页） | 刷新页面（F5）；新增/删除 `dsh.client` 声明要重开客户端 | 客户端包体由 clientModules 提供，页面刷新即重新拉取 |
 | `lib/index.js` | **必须重开客户端** | Cordis 重新 apply 时命中 Node 的 ESM 模块缓存，文件改动不会失效 |
 | `cordis.patch.yml`（配置项） | **必须重开客户端** | profile patch 需要一次 config reload |
-| 任何文件 | 改完先跑 `node test/smoke.mjs` | 12 个用例覆盖全部事件与路由，几秒出结果，比重启客户端快得多 |
+| `package.json`（`dsh.client` / `exports`） | **必须重开客户端** | 客户端入口图在宿主启动时合成 |
+| 任何文件 | 改完先跑 `node test/smoke.mjs` | 17 个用例覆盖事件、路由、客户端交付契约，几秒出结果 |
 
 推荐的改 bug 流程：
 
 ```powershell
 # 1) 改代码
 # 2) 先跑进程外回归（不需要 DSH 在跑，失败会非零退出）
-node C:\Users\34333\DeskBox\文件夹\配置\dsh-task-notifier\test\smoke.mjs
-# 3) 只改了页面半区 → F5；动了宿主半区 → 重开客户端
+node D:\Plugins\dsh-task-notifier\test\smoke.mjs
+# 3) 只改了页面半区 → F5；动了宿主半区或 package.json → 重开客户端
 # 4) 自检确认活着
 Invoke-RestMethod http://127.0.0.1:19387/dsh-notifier/status
 ```
@@ -190,14 +211,18 @@ install_bundle  target = github:<你的用户名>/<仓库名>
 - **桌面端拿不到 Electron 的 `Notification`**：运行时是被桌面壳 `spawn` 出来的独立子进程，插件跑在子进程里。
   从无包标识进程调 WinRT toast 会报 `0x80073D54`，所以系统通知只能在**页面侧**用 `Notification` API。
 - 路由带一层极简信任栅栏（只接受回环 Host、拒绝 `Sec-Fetch-Site: cross-site`），因为事件流里含会话路径。
+- **设置存在浏览器 localStorage**，不写回 profile 配置：换浏览器/清缓存会回到默认值。这是刻意的取舍 ——
+  走 Host 设置文档（`configForms`）需要给条目声明 schemastery schema 并依赖宿主设置服务，
+  一旦版本不匹配会让整条 entry 激活失败；通知偏好属于纯展示层，不值得冒这个风险。
 
 ## 目录结构
 
 ```
 dsh-task-notifier/
-├── package.json            # dsh.bundle.patch 指向 cordis.patch.yml
-├── cordis.patch.yml        # 挂载声明 + 全部可配置项
+├── package.json            # dsh.bundle.patch + dsh.client(exports["./client"])
+├── cordis.patch.yml        # 挂载声明 + 宿主侧可配置项
 ├── lib/index.js            # 宿主半区：事件订阅 + 路由 + 注入
+├── lib/client.js           # 客户端半区：设置里的「通知」页（__ModuleLoader__ 格式）
 ├── assets/notifier-client.js  # 页面半区：横幅 + 提示音 + 系统通知
-└── test/smoke.mjs          # 进程外冒烟测试（12 个用例）
+└── test/smoke.mjs          # 进程外冒烟测试（17 个用例）
 ```

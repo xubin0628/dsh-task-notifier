@@ -19,13 +19,75 @@
 
   var EVENTS_URL = '/dsh-notifier/events'
   var MAX_TOASTS = 4
+  var STORAGE_KEY = 'dsh-task-notifier:settings:v1'
+  var CHANGE_EVENT = 'dsh-task-notifier:settings-changed'
+  var PREVIEW_EVENT = 'dsh-task-notifier:preview'
 
-  var cfg = {
-    sound: true,
-    systemNotification: true,
-    toastDurationMs: 8000,
-    errorToastDurationMs: 15000,
-    volume: 0.35,
+  // ⚠️ 下面这一行必须与 lib/client.js（设置页）里的同名区块**逐字节一致**，
+  //    test/smoke.mjs 会解析并比对两处，防止默认值两边跑偏。
+  /* DEFAULTS-BEGIN */
+  var DEFAULTS = {"enabled":true,"onDone":true,"onApproval":true,"onQuestion":true,"onError":true,"includeSubagents":true,"banner":true,"sound":true,"systemNotification":true,"soundPreset":"chime","volume":0.35,"toastSeconds":8}
+  /* DEFAULTS-END */
+
+  /** 设置页「通知」里配置的用户偏好；改动会经 CHANGE_EVENT 实时推过来。 */
+  var settings = readSettings()
+
+  function readSettings() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY)
+      if (!raw) return Object.assign({}, DEFAULTS)
+      var parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return Object.assign({}, DEFAULTS)
+      return Object.assign({}, DEFAULTS, parsed)
+    } catch (e) {
+      return Object.assign({}, DEFAULTS)
+    }
+  }
+
+  function reloadSettings() {
+    settings = readSettings()
+  }
+
+  /**
+   * 把宿主 cordis.patch.yml 里的 config 当作**初始默认值**：
+   * 只有在你从没在设置页里改过（localStorage 里没有记录）时才生效；
+   * 一旦你在设置页动过任何一项，就以设置页为准。
+   */
+  function seedFromConfig(frame) {
+    try {
+      if (window.localStorage.getItem(STORAGE_KEY)) return
+    } catch (e) {
+      return
+    }
+    if (!frame) return
+    var next = Object.assign({}, DEFAULTS)
+    if (frame.sound === false) next.sound = false
+    if (frame.systemNotification === false) next.systemNotification = false
+    if (typeof frame.volume === 'number' && isFinite(frame.volume)) {
+      next.volume = Math.max(0, Math.min(1, frame.volume))
+    }
+    if (typeof frame.toastDurationMs === 'number' && frame.toastDurationMs > 0) {
+      next.toastSeconds = Math.round(frame.toastDurationMs / 1000)
+    }
+    settings = next
+  }
+
+  /** 该不该为这条事件打扰用户。 */
+  function shouldNotify(ev) {
+    if (!settings.enabled) return false
+    if (ev.subagent && settings.includeSubagents === false) return false
+    if (ev.kind === 'done') return settings.onDone !== false
+    if (ev.kind === 'approval') return settings.onApproval !== false
+    if (ev.kind === 'question') return settings.onQuestion !== false
+    if (ev.kind === 'error') return settings.onError !== false
+    return true
+  }
+
+  /** 横幅停留毫秒数；0 表示不自动消失。 */
+  function toastTtl(ev) {
+    var seconds = Number(settings.toastSeconds)
+    if (!isFinite(seconds) || seconds <= 0) return 0
+    return Math.max(1000, Math.round(seconds * 1000))
   }
 
   var KIND_STYLE = {
@@ -77,36 +139,70 @@
     }
   }
 
-  var NOTES = {
-    done: [784, 1046.5],
-    approval: [880, 1174.7, 880],
-    question: [988, 1318.5],
-    error: [311, 233],
+  /**
+   * 音色预设：决定波形、包络与八度。
+   * 事件仍用**不同音高**区分（见 KIND_NOTES），所以换音色不会让四类事件听起来一样。
+   */
+  var SOUND_PRESETS = {
+    chime: { wave: 'sine', octave: 1, attack: 0.012, decay: 1.7, gain: 1, step: 0.11 },
+    bell: { wave: 'triangle', octave: 1, attack: 0.004, decay: 3.2, gain: 0.85, step: 0.13 },
+    drop: { wave: 'sine', octave: 0.75, attack: 0.006, decay: 2.4, gain: 1, step: 0.09, slide: -0.42 },
+    pulse: { wave: 'square', octave: 1.5, attack: 0.003, decay: 0.9, gain: 0.5, step: 0.075 },
   }
 
-  function playChime(kind) {
-    if (!cfg.sound) return
+  /** 每个事件相对基频的半音偏移（保持四类事件可区分）。 */
+  var KIND_NOTES = {
+    done: [0, 4],
+    approval: [3, 8, 3],
+    question: [5, 10],
+    error: [-14, -19],
+  }
+
+  var BASE_FREQ = 784
+
+  function noteFreq(semitone, octave) {
+    return BASE_FREQ * Math.pow(2, semitone / 12) * octave
+  }
+
+  /**
+   * 播放提示音。
+   * @param kind 事件类型，决定音高走向
+   * @param presetOverride 指定音色（试听时用）；缺省取当前设置
+   * @param volumeOverride 指定音量；缺省取当前设置
+   */
+  function playChime(kind, presetOverride, volumeOverride) {
+    if (presetOverride === undefined && !settings.sound) return
+    var presetId = presetOverride || settings.soundPreset
+    if (presetId === 'off') return
+    var preset = SOUND_PRESETS[presetId] || SOUND_PRESETS.chime
     try {
       var ctx = ensureAudio()
       if (!ctx) return
       if (ctx.state === 'suspended' && typeof ctx.resume === 'function') ctx.resume()
-      var notes = NOTES[kind] || NOTES.done
-      var step = kind === 'error' ? 0.16 : 0.11
+      var semis = KIND_NOTES[kind] || KIND_NOTES.done
+      var volume = volumeOverride === undefined ? settings.volume : volumeOverride
+      var peak = Math.max(0.0001, Math.min(1, Number(volume)))
+      if (!isFinite(peak) || peak <= 0) return
+      peak = peak * preset.gain
       var now = ctx.currentTime
-      for (var i = 0; i < notes.length; i++) {
-        var t0 = now + i * step
+      for (var i = 0; i < semis.length; i++) {
+        var t0 = now + i * preset.step
         var osc = ctx.createOscillator()
         var gain = ctx.createGain()
-        osc.type = kind === 'error' ? 'sawtooth' : 'sine'
-        osc.frequency.setValueAtTime(notes[i], t0)
-        var peak = Math.max(0.0001, Math.min(1, Number(cfg.volume) || 0.35))
+        var f0 = noteFreq(semis[i], preset.octave)
+        osc.type = preset.wave
+        osc.frequency.setValueAtTime(f0, t0)
+        if (preset.slide) {
+          // 水滴那种下滑音
+          osc.frequency.exponentialRampToValueAtTime(Math.max(40, f0 * (1 + preset.slide)), t0 + preset.step * 1.4)
+        }
         gain.gain.setValueAtTime(0.0001, t0)
-        gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.015)
-        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + step * 1.6)
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + preset.attack)
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + preset.step * preset.decay)
         osc.connect(gain)
         gain.connect(ctx.destination)
         osc.start(t0)
-        osc.stop(t0 + step * 1.8)
+        osc.stop(t0 + preset.step * (preset.decay + 0.15))
       }
     } catch (e) {
       /* ignore */
@@ -131,7 +227,7 @@
   }
 
   function systemNotify(ev) {
-    if (!cfg.systemNotification) return
+    if (!settings.systemNotification) return
     try {
       if (typeof Notification === 'undefined') return
       if (Notification.permission !== 'granted') {
@@ -324,7 +420,8 @@
       }, 16)
 
       // 窗口不可见时**不自动消失**：等你回到窗口，通知还挂在那里。
-      var ttl = ev.kind === 'error' ? cfg.errorToastDurationMs : cfg.toastDurationMs
+      // 停留时长来自设置页；0 表示一直挂着。
+      var ttl = toastTtl(ev)
       if (ttl > 0) {
         card.__ttl = ttl
         armDismiss(card)
@@ -367,10 +464,18 @@
   function handle(ev) {
     if (!ev || typeof ev !== 'object') return
     if (ev.kind === 'config') {
-      cfg = Object.assign(cfg, ev)
+      seedFromConfig(ev)
       return
     }
-    showToast(ev)
+    if (ev.test) {
+      // 自检事件无视开关，否则"关掉通知后再自检"永远看不到东西
+      showToast(ev)
+      playChime(ev.kind)
+      systemNotify(ev)
+      return
+    }
+    if (!shouldNotify(ev)) return
+    if (settings.banner) showToast(ev)
     playChime(ev.kind)
     systemNotify(ev)
   }
@@ -424,7 +529,32 @@
     }
   }
 
+  /** 设置页改了配置 / 另一个标签页改了 / 点了试听。 */
+  function armSettingsBridge() {
+    try {
+      window.addEventListener(CHANGE_EVENT, function () {
+        reloadSettings()
+      })
+      window.addEventListener('storage', function (e) {
+        if (!e || e.key === null || e.key === STORAGE_KEY) reloadSettings()
+      })
+      window.addEventListener(PREVIEW_EVENT, function (e) {
+        var detail = (e && e.detail) || {}
+        unlockAudio()
+        var vol = typeof detail.volume === 'number' ? detail.volume : settings.volume
+        playChime('done', detail.soundPreset || settings.soundPreset, vol)
+        // 三连音更能听出音色差异
+        setTimeout(function () {
+          playChime('approval', detail.soundPreset || settings.soundPreset, vol)
+        }, 520)
+      })
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
   function boot() {
+    armSettingsBridge()
     armUnlock()
     connect()
   }

@@ -1,7 +1,7 @@
 {
   "name": "dsh-task-notifier",
-  "version": "0.1.1",
-  "description": "DSH 任务通知器：任务完成 / 需要批准 / 需要你回答 / 出错时，用应用内横幅 + 提示音 + 系统通知提醒你",
+  "version": "0.2.0",
+  "description": "DSH 任务通知器：任务完成 / 需要批准 / 需要你回答 / 出错时用横幅、提示音与系统通知提醒你，并在设置里提供「通知」页自由配置",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -11,6 +11,15 @@
   ],
   "type": "module",
   "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "lib",
     "assets",
@@ -21,6 +30,12 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "platform": "web"
     }
   }
 }

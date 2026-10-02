@@ -1,14 +1,17 @@
 /**
- * dsh-task-notifier 宿主半区冒烟测试（进程外运行，不依赖 DSH 运行时）
+ * dsh-task-notifier 冒烟测试（进程外运行，不依赖 DSH 运行时）
  *
  *   node test/smoke.mjs
  *
- * 用一个假 Cordis 上下文把 lib/index.js 的 apply() 跑起来，然后：
- *   · 模拟真实事件流，断言四类通知都按预期产生
- *   · 直接调用注册的 HTTP 路由，断言 SSE / 自检 / 信任栅栏行为
+ * 分两段：
+ *   A. 用一个假 Cordis 上下文把 lib/index.js 的 apply() 跑起来，模拟真实事件流，
+ *      并直接调用注册的 HTTP 路由，断言 SSE / 自检 / 信任栅栏行为。
+ *   B. 静态校验客户端交付面：设置页与通知脚本的默认值必须一致、
+ *      package.json 的 dsh.client 声明必须自洽（缺包体会让 DSH 启动即抛）。
  * 任何一条断言失败都会以非零码退出。
  */
 import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
 
 const handlers = new Map()
 const routes = new Map()
@@ -109,8 +112,15 @@ function body(res) {
 // ── 用例 2：路由注册齐全 ──────────────────────────────────────────────────
 assert.deepEqual(
   [...routes.keys()].sort(),
-  ['/dsh-notifier/client.js', '/dsh-notifier/events', '/dsh-notifier/recent', '/dsh-notifier/status', '/dsh-notifier/test'],
-  'all five routes registered',
+  [
+    '/dsh-notifier/client.js',
+    '/dsh-notifier/events',
+    '/dsh-notifier/recent',
+    '/dsh-notifier/seen',
+    '/dsh-notifier/status',
+    '/dsh-notifier/test',
+  ],
+  'all six routes registered',
 )
 assert.equal(taps.length, 1, 'browser-form tapIndex registered')
 
@@ -276,7 +286,258 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   assert.ok(Array.isArray(JSON.parse(body(status)).awaitingUser), 'status exposes awaitingUser for debugging')
 }
 
-// ── 用例 14：卸载干净 ─────────────────────────────────────────────────────
+// ── 用例 14：设置页与通知脚本的默认值必须完全一致 ─────────────────────────
+{
+  const readDefaultsBlock = (rel) => {
+    const text = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    const m = /\/\* DEFAULTS-BEGIN \*\/([\s\S]*?)\/\* DEFAULTS-END \*\//.exec(text)
+    assert.ok(m, `${rel} 缺少 DEFAULTS 标记块`)
+    const json = m[1].replace(/^\s*(?:const|var)\s+DEFAULTS\s*=\s*/, '').trim()
+    return JSON.parse(json)
+  }
+  const pageDefaults = readDefaultsBlock('../lib/client.js')
+  const runtimeDefaults = readDefaultsBlock('../assets/notifier-client.js')
+  assert.deepEqual(pageDefaults, runtimeDefaults, '设置页与通知脚本的默认值必须逐字段一致')
+
+  const keys = Object.keys(pageDefaults).sort()
+  assert.deepEqual(
+    keys,
+    ['banner', 'enabled', 'includeSubagents', 'onApproval', 'onDone', 'onError', 'onQuestion', 'sound', 'soundPreset', 'systemNotification', 'toastSeconds', 'volume'],
+    '设置项集合固定',
+  )
+  assert.equal(pageDefaults.volume, 0.35, '默认音量')
+  assert.equal(pageDefaults.soundPreset, 'chime', '默认音色')
+  assert.equal(pageDefaults.toastSeconds, 8, '默认横幅停留秒数')
+}
+
+// ── 用例 15：客户端半区的交付契约 ─────────────────────────────────────────
+{
+  const page = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.match(page, /window\.__ModuleLoader__\.load\(/, '客户端半区必须用 __ModuleLoader__ 格式')
+  assert.match(page, /id:\s*"dsh-task-notifier"/, '模块 id 必须是包名')
+  assert.match(page, /factory:\s*\(require\)/, 'factory 必须接收 require')
+  assert.match(page, /require\("react"\)/, '需要 react')
+  assert.match(page, /@deepseek-ai\/dsh-client-ui-primitives/, '复用官方 UI 原语')
+  assert.match(page, /settings\.section/, '注册进「设置分区」槽位')
+  assert.match(page, /exports\.apply\s*=/, '必须导出 apply')
+  assert.match(page, /exports\.inject\s*=/, '必须导出 inject')
+  assert.match(page, /catch \(err\)/, '必须有兜底：任何异常都不得拖垮宿主 UI')
+
+  const runtime = readFileSync(new URL('../assets/notifier-client.js', import.meta.url), 'utf8')
+  for (const ev of ['dsh-task-notifier:settings-changed', 'dsh-task-notifier:preview']) {
+    assert.ok(page.includes(ev), `设置页缺少事件名 ${ev}`)
+    assert.ok(runtime.includes(ev), `通知脚本缺少事件名 ${ev}`)
+  }
+  const storeKey = 'dsh-task-notifier:settings:v1'
+  assert.ok(page.includes(storeKey), '设置页缺少存储键')
+  assert.ok(runtime.includes(storeKey), '通知脚本缺少存储键')
+}
+
+// ── 用例 16：package.json 的 dsh.client 声明自洽 ──────────────────────────
+{
+  const pkgPath = new URL('../package.json', import.meta.url)
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  assert.ok(pkg.dsh && pkg.dsh.client, 'dsh.client 必须声明')
+  assert.equal(pkg.dsh.client.platform, 'web', 'platform 必须是 web')
+  assert.ok(Array.isArray(pkg.dsh.client.inject), 'dsh.client.inject 必须是数组')
+  assert.ok(
+    pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'),
+    '必须让声明 settings.section 槽位的包先加载',
+  )
+  assert.ok(pkg.exports && pkg.exports['./client'], 'exports["./client"] 必须存在')
+  assert.ok(pkg.exports['.'], 'exports["."] 必须存在，否则宿主半区解析会变')
+  const clientRel = pkg.exports['./client'].default
+  assert.ok(
+    existsSync(new URL(clientRel, pkgPath)),
+    `declares dsh.client but exports no "./client" bundle —— 这会让 DSH 启动时直接抛错：${clientRel}`,
+  )
+  assert.ok(existsSync(new URL(pkg.exports['.'].default, pkgPath)), '宿主半区入口必须存在')
+}
+
+// ── 用例 17：把客户端半区真的加载并渲染一遍（不用浏览器）──────────────────
+{
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+
+  /** 造一个假的浏览器环境 + 假的 __ModuleLoader__，把设置页模块跑起来。 */
+  function loadClientHalf({ failRequire = false } = {}) {
+    const store = new Map()
+    const dispatched = []
+    let registration = null
+
+    const fakeWindow = {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        dispatched.push(ev)
+        return true
+      },
+      CustomEvent: class CustomEvent {
+        constructor(type, init) {
+          this.type = type
+          this.detail = init && init.detail
+        }
+      },
+      __ModuleLoader__: {
+        load(reg) {
+          registration = reg
+        },
+      },
+    }
+
+    const react = {
+      useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: (fn) => {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') cleanup()
+      },
+      useCallback: (fn) => fn,
+      createElement: (type, props, ...children) => ({
+        type,
+        props: Object.assign({}, props || {}, {
+          children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children,
+        }),
+      }),
+    }
+    const primitives = { Switch: 'Switch', SegmentedControl: 'SegmentedControl', Button: 'Button' }
+    const fakeRequire = (id) => {
+      if (failRequire) throw new Error(`blocked: ${id}`)
+      if (id === 'react') return react
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected require: ${id}`)
+    }
+
+    new Function('window', 'console', source)(fakeWindow, { warn() {}, log() {}, error() {} })
+    assert.ok(registration, '模块必须调用 __ModuleLoader__.load')
+    assert.equal(registration.id, 'dsh-task-notifier', '模块 id 必须是包名')
+    const mod = registration.factory(fakeRequire)
+    return { mod, store, dispatched, fakeWindow }
+  }
+
+  // ① 正常路径
+  const { mod, store, dispatched } = loadClientHalf()
+  assert.ok(Array.isArray(mod.inject), 'inject 必须是数组')
+  assert.ok(mod.inject.includes('slots'), '必须注入 slots 服务')
+  assert.equal(typeof mod.apply, 'function', '必须导出 apply')
+
+  let registeredSlot = null
+  let registeredSpec = null
+  let registeredComponent = null
+  const fakeCtx = {
+    effect: (fn) => fn(),
+    slots: {
+      inject: (slot, cb) => {
+        registeredSlot = slot
+        return cb()
+      },
+      register: (spec, component) => {
+        registeredSpec = spec
+        registeredComponent = component
+        return () => {}
+      },
+    },
+  }
+  mod.apply(fakeCtx)
+  assert.equal(registeredSlot, 'settings.section', '必须注册进设置分区槽位')
+  assert.equal(registeredSpec.name, 'settings.section', '注册声明里的槽位名要一致')
+  assert.equal(registeredSpec.id, 'dsh-task-notifier', '注册 id')
+  assert.equal(registeredSpec.label, '通知', '左侧导航显示「通知」')
+  assert.equal(typeof registeredSpec.order, 'number', '需要 order 决定导航里的位置')
+
+  // ② 渲染一次，确认不抛异常且控件齐全
+  //    假的 createElement 不会执行函数组件，所以这里自己把函数组件展开，
+  //    等价于 React 的一次渲染。
+  const tree = registeredComponent({})
+  assert.ok(tree && typeof tree === 'object', '组件必须返回元素树')
+  const flat = []
+  const texts = []
+  const walkTree = (node) => {
+    if (node === null || node === undefined || node === false || node === true) return
+    if (Array.isArray(node)) {
+      node.forEach(walkTree)
+      return
+    }
+    if (typeof node === 'string' || typeof node === 'number') {
+      texts.push(String(node))
+      return
+    }
+    if (typeof node !== 'object') return
+    if (typeof node.type === 'function') {
+      walkTree(node.type(node.props || {}))
+      return
+    }
+    flat.push(node)
+    walkTree(node.props.children)
+  }
+  walkTree(tree)
+
+  const switches = flat.filter((n) => n.type === 'Switch')
+  assert.equal(switches.length, 9, '九个开关：总开关 + 4 类事件 + 子代理 + 横幅 + 系统通知 + 提示音')
+  const seg = flat.find((n) => n.type === 'SegmentedControl')
+  assert.ok(seg, '必须有音色选择控件')
+  assert.equal(seg.props.options.length, 5, '五种音色')
+  assert.deepEqual(
+    seg.props.options.map((o) => o.value),
+    ['chime', 'bell', 'drop', 'pulse', 'off'],
+    '音色 id 必须与通知脚本里的预设对齐',
+  )
+  for (const expected of ['通知哪些事', '怎么提醒我', '提示音', '任务完成', '需要我批准', '需要我回答', '出错 / 失败']) {
+    assert.ok(texts.some((t) => t.indexOf(expected) >= 0), `页面缺少文案：${expected}`)
+  }
+
+  // ③ 点一下总开关：必须写进 localStorage 并广播事件
+  const master = switches.find((n) => n.props.label === '启用通知')
+  assert.ok(master, '必须有总开关')
+  master.props.onChange(false)
+  const persisted = JSON.parse(store.get('dsh-task-notifier:settings:v1'))
+  assert.equal(persisted.enabled, false, '开关必须落到 localStorage')
+  assert.equal(persisted.onDone, true, '其余字段保持默认')
+  assert.ok(
+    dispatched.some((e) => e.type === 'dsh-task-notifier:settings-changed'),
+    '必须广播 settings-changed 让通知脚本立即生效',
+  )
+
+  // ④ 兜底路径：依赖拿不到时只能降级为空插件，绝不允许抛出去
+  const fallback = loadClientHalf({ failRequire: true })
+  assert.deepEqual(fallback.mod.inject, [], '降级后不注入任何服务')
+  assert.equal(typeof fallback.mod.apply, 'function', '降级后 apply 仍是安全空函数')
+  fallback.mod.apply({ effect: (fn) => fn(), slots: { inject: () => {}, register: () => {} } })
+}
+
+// ── 用例 18：宿主半区与客户端半区的音色预设必须对齐 ───────────────────────
+{
+  const runtime = readFileSync(new URL('../assets/notifier-client.js', import.meta.url), 'utf8')
+  const page = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const presets = ['chime', 'bell', 'drop', 'pulse', 'off']
+  for (const id of presets) {
+    assert.ok(page.includes(`value: "${id}"`), `设置页缺少音色 ${id}`)
+  }
+  for (const id of presets.filter((p) => p !== 'off')) {
+    assert.ok(runtime.includes(`${id}: {`), `通知脚本缺少音色实现 ${id}`)
+  }
+}
+
+// ── 用例 19：客户端半区的报到打卡（用来客观验证设置页真的加载了）──────────
+{
+  const before = fakeRes()
+  await routes.get('/dsh-notifier/status').handler(fakeReq({ url: '/dsh-notifier/status' }), before)
+  assert.deepEqual(JSON.parse(body(before)).seen, {}, '初始没有任何半区报到')
+
+  const ping = fakeRes()
+  await routes.get('/dsh-notifier/seen').handler(fakeReq({ url: '/dsh-notifier/seen?who=settings-page' }), ping)
+  assert.equal(ping.statusCode, 204, '打卡返回 204')
+
+  const after = fakeRes()
+  await routes.get('/dsh-notifier/status').handler(fakeReq({ url: '/dsh-notifier/status' }), after)
+  const seenMap = JSON.parse(body(after)).seen
+  assert.ok(seenMap['settings-page'], '/status 必须能看到设置页报到')
+  assert.ok(!Number.isNaN(Date.parse(seenMap['settings-page'])), '报到时间是合法时间戳')
+}
+
+// ── 用例 20：卸载干净 ─────────────────────────────────────────────────────
 {
   for (const off of disposers) off()
   assert.equal((handlers.get('approval/request') || []).length, 0, 'approval listener removed on dispose')
@@ -285,4 +546,4 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   assert.equal(sse.ended, true, 'SSE connections closed on dispose')
 }
 
-console.log('smoke: all 14 cases passed')
+console.log('smoke: all 20 cases passed')
