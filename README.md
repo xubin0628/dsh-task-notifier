@@ -56,19 +56,22 @@ DSH 任务通知器：**任务完成 / 需要你批准 / 需要你回答 / 出�
   内联行自己 `createElement` 并吞掉 `onerror`，路由不在也只是静默失败。
 - `webServer.tapIndex` —— 浏览器形态（`dsh web`）走 `renderIndex()`，这条生效。
 
-## 安装状态
+## 安装
 
-已经装进 **desktop profile**（桌面客户端读的就是这个 profile）：
+插件以 **bundle** 形式装进某个 profile：该 profile 的 `package.json` 里 `dsh.profile.bundles`
+会出现 `dsh-task-notifier`，依赖以 `link:`（软链）或 `file:`（拷贝）指向插件目录。
 
-- `~/.dsh/profiles/desktop/package.json` → `dsh.profile.bundles` 含 `dsh-task-notifier`
-- 依赖以 `link:` 方式指向本目录 —— **源目录不要移动或改名**，移动后需重新 `install_bundle`
-
-重装 / 升级：
+> ⚠️ **官方桌面端（Electron）读的是 `desktop` profile**，而这个 profile 由客户端独占管理，
+> `dsh plugin --profile desktop` 会被拒绝。正确做法是**在 DSH 会话里让 DSH 自己装**：
 
 ```
 让 DSH 调用内置 plugin_manager：
-  install_bundle  target = link:<本目录绝对路径>
+  install_bundle  target = link:<插件目录绝对路径>   # 软链安装：改完存盘即生效，最省事
+  install_bundle  target = file:<插件目录绝对路径>   # 拷贝安装：自包含，源码丢了插件照跑
 ```
+
+生效方式：新装通常**热生效**（返回 `"application":"applied"`）；**换版本、或改 `package.json`
+（例如新增 `dsh.client`）需要重开客户端**（返回 `"restart-required"`）。
 
 卸载：
 
@@ -148,7 +151,7 @@ node test/smoke.mjs
 ```powershell
 # 1) 改代码
 # 2) 先跑进程外回归（不需要 DSH 在跑，失败会非零退出）
-node D:\Plugins\dsh-task-notifier\test\smoke.mjs
+node test/smoke.mjs
 # 3) 只改了页面半区 → F5；动了宿主半区或 package.json → 重开客户端
 # 4) 自检确认活着
 Invoke-RestMethod http://127.0.0.1:19387/dsh-notifier/status
@@ -172,10 +175,10 @@ Invoke-RestMethod http://127.0.0.1:19387/dsh-notifier/status
 
 ```
 # 换到新位置（绝对路径，路径含空格/CJK 都要原样写）
-install_bundle  target = link:D:\Plugins\dsh-task-notifier
+install_bundle  target = link:<插件目录绝对路径>
 
 # 或者改成拷贝安装，冻结当前版本
-install_bundle  target = file:D:\Plugins\dsh-task-notifier
+install_bundle  target = file:<插件目录绝对路径>
 ```
 
 迁移步骤（把源码搬出临时目录）：先复制整个目录到新位置 → 用新路径重新 `install_bundle`
@@ -183,10 +186,10 @@ install_bundle  target = file:D:\Plugins\dsh-task-notifier
 
 ### 版本管理
 
-本仓库已用 git 管理（本机 git 2.54）。养成这个习惯就够了：
+本仓库用 git 管理。养成这个习惯就够了：
 
 ```powershell
-cd C:\Users\34333\DeskBox\文件夹\配置\dsh-task-notifier
+cd <插件目录>
 git add -A
 git commit -m "fix: 描述这次改了什么"
 ```
@@ -226,3 +229,7 @@ dsh-task-notifier/
 ├── assets/notifier-client.js  # 页面半区：横幅 + 提示音 + 系统通知
 └── test/smoke.mjs          # 进程外冒烟测试（17 个用例）
 ```
+
+## 许可证
+
+MIT —— 见 [LICENSE](LICENSE)。
