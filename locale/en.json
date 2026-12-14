@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Task notifier",
+    "description": "Alerts you with an in-app banner, a chime and a system notification when a task finishes, needs your approval, needs your answer, or fails. Includes a Notification page under Settings."
+  }
+}

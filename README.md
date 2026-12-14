@@ -26,7 +26,7 @@ DSH 任务通知器：**任务完成 / 需要你批准 / 需要你回答 / 出�
 | 分组 | 可配置项 |
 |---|---|
 | 通知哪些事 | 总开关；任务完成 / 需要我批准 / 需要我回答 / 出错失败 四个独立开关；是否包含子代理 |
-| 怎么提醒我 | 应用内横幅；系统通知；横幅停留秒数 |
+| 怎么提醒我 | 应用内横幅；系统通知；普通横幅停留秒数；出错横幅停留秒数（默认 15 秒，可单独设置） |
 | 提示音 | 提示音开关；音色（清脆 / 铃铛 / 水滴 / 脉冲 / 静音）+ **试听**；音量滑块（0–100%，实时生效） |
 
 - 设置存在浏览器 `localStorage`（键 `dsh-task-notifier:settings:v1`），**改完立即生效，不需要重启客户端**。
@@ -144,7 +144,7 @@ node test/smoke.mjs
 | `lib/index.js` | **必须重开客户端** | Cordis 重新 apply 时命中 Node 的 ESM 模块缓存，文件改动不会失效 |
 | `cordis.patch.yml`（配置项） | **必须重开客户端** | profile patch 需要一次 config reload |
 | `package.json`（`dsh.client` / `exports`） | **必须重开客户端** | 客户端入口图在宿主启动时合成 |
-| 任何文件 | 改完先跑 `node test/smoke.mjs` | 17 个用例覆盖事件、路由、客户端交付契约，几秒出结果 |
+| 任何文件 | 改完先跑 `node test/smoke.mjs` | 22 个用例覆盖事件、路由、客户端交付契约、错误时长与后台暂停计时，几秒出结果 |
 
 推荐的改 bug 流程：
 
@@ -206,6 +206,40 @@ git tag v0.1.1
 install_bundle  target = github:<你的用户名>/<仓库名>
 ```
 
+## 兼容性
+
+已针对 **DSH 0.3.0-rc.2** 逐个核对它依赖的上游面（宿主事件、WebServer、注入表、客户端模块、插槽、主题 token、共享原语），并完成运行态注册验证：
+
+| 依赖的上游面 | 0.3.0-rc.2 现状 |
+|---|---|
+| `agent/status` / `agent/error` / `agent/inbox/claimed` | 事件仍在，`AgentStatus = 'idle' \| 'running'`，payload 仍是 `{ agent, status }` / `{ agent, turn, step, error }` |
+| `approval/request` / `user-questions/request`（waterfall） | 仍在；`req.agent / toolName / callId / reason / displayReason`、`request.agent? / questions / wait.callId` 全部未变 |
+| `api-session/added` 的 `SessionSummary` | 仍带 `sessionId / cwd / parentSessionId / origin`（用于区分子代理） |
+| `webServer.register({ kind: 'exact', path, handler })` | 签名未变 |
+| `webserver/index-inject` 的 `IndexInjection` 行 | 类型未变（`script` 行仍在；现在每次渲染都会收集，并多传一个 `peer` 参数；本插件只读 `table`，监听器天然幂等） |
+| `webServer.tapIndex()` | 仍在（`renderIndex(html, peer)` 里作为结构化行之后的兜底改写执行） |
+| 客户端 `__ModuleLoader__.load({ id, factory })`、`dsh.client.platform / inject` | 现役格式；`id` 与包名一致 |
+| `ctx.slots.inject('settings.section', …)` + `ctx.slots.register({ name, id, order, label }, Page)` | 槽位仍在，注册字段仍是 `id / order / label` |
+| `@deepseek-ai/dsh-client-ui-primitives/client` 的 `Switch / SegmentedControl / Button` | 0.3 推荐的动态包 `/client` 入口；`Switch` 接受 `checked / onChange / label / disabled`，`SegmentedControl` 接受 `id / value / options / onChange / label / disabled` |
+| 设置页用到的主题 token | `--dsw-alias-label-primary / label-secondary / border-l1 / border-l2 / bg-layer-2 / brand-primary` 全部仍在 |
+| Host 插件导出形式 | 改为文档规定的具名 `export const name` + `export function apply(root, config)`，不再依赖旧的默认对象写法 |
+
+`package.json` 的兼容范围只声明 0.3 系列（含当前 rc）：
+
+```json
+"engines": { "dsh": "^0.3.0-rc.2" }
+```
+
+DSH 的兼容性判定先读 `engines.dsh`（`semver.satisfies(..., { includePrerelease: true })`，所以 rc 版也能命中）；
+不满足时它会把这条 entry 禁用并告警。0.2.x 不再声明支持，同系列 0.3.x 仍在范围内。
+
+本版补齐：
+
+- `locale/en.json`、`locale/zh.json` 的 `meta.title` / `meta.description`，插件页不再只显示 package.json 那一长串中文描述；
+- 原创 `icon.svg` 并通过 `exports["./icon"]` 导出，插件页不再回落到默认图形；
+- `errorToastDurationMs` 真正生效：页面半区新增 `errorToastSeconds`（默认 15 秒）及对应设置项，旧 localStorage 自动补默认值；
+- 修复窗口在横幅显示后才最小化时计时器仍在后台跑、回来时横幅已被删掉的问题；现在隐藏时冻结剩余时长，恢复可见后接着计时。
+
 ## 已知限制
 
 - **宿主进程里的模块改动无法热重载**：Cordis 重新 apply 时会命中 Node 的 ESM 缓存，改 `lib/index.js`
@@ -222,12 +256,15 @@ install_bundle  target = github:<你的用户名>/<仓库名>
 
 ```
 dsh-task-notifier/
-├── package.json            # dsh.bundle.patch + dsh.client(exports["./client"])
+├── package.json            # dsh.bundle.patch + dsh.client + engines.dsh
 ├── cordis.patch.yml        # 挂载声明 + 宿主侧可配置项
 ├── lib/index.js            # 宿主半区：事件订阅 + 路由 + 注入
 ├── lib/client.js           # 客户端半区：设置里的「通知」页（__ModuleLoader__ 格式）
 ├── assets/notifier-client.js  # 页面半区：横幅 + 提示音 + 系统通知
-└── test/smoke.mjs          # 进程外冒烟测试（17 个用例）
+├── locale/en.json          # 插件页标题/描述（英文）
+├── locale/zh.json          # 插件页标题/描述（中文）
+├── icon.svg                # 插件页图标（原创）
+└── test/smoke.mjs          # 进程外冒烟测试（22 个用例）
 ```
 
 ## 许可证

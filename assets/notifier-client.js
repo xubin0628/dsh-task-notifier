@@ -26,7 +26,7 @@
   // ⚠️ 下面这一行必须与 lib/client.js（设置页）里的同名区块**逐字节一致**，
   //    test/smoke.mjs 会解析并比对两处，防止默认值两边跑偏。
   /* DEFAULTS-BEGIN */
-  var DEFAULTS = {"enabled":true,"onDone":true,"onApproval":true,"onQuestion":true,"onError":true,"includeSubagents":true,"banner":true,"sound":true,"systemNotification":true,"soundPreset":"chime","volume":0.35,"toastSeconds":8}
+  var DEFAULTS = {"enabled":true,"onDone":true,"onApproval":true,"onQuestion":true,"onError":true,"includeSubagents":true,"banner":true,"sound":true,"systemNotification":true,"soundPreset":"chime","volume":0.35,"toastSeconds":8,"errorToastSeconds":15}
   /* DEFAULTS-END */
 
   /** 设置页「通知」里配置的用户偏好；改动会经 CHANGE_EVENT 实时推过来。 */
@@ -69,6 +69,9 @@
     if (typeof frame.toastDurationMs === 'number' && frame.toastDurationMs > 0) {
       next.toastSeconds = Math.round(frame.toastDurationMs / 1000)
     }
+    if (typeof frame.errorToastDurationMs === 'number' && frame.errorToastDurationMs > 0) {
+      next.errorToastSeconds = Math.round(frame.errorToastDurationMs / 1000)
+    }
     settings = next
   }
 
@@ -85,7 +88,8 @@
 
   /** 横幅停留毫秒数；0 表示不自动消失。 */
   function toastTtl(ev) {
-    var seconds = Number(settings.toastSeconds)
+    // 出错通知可以用单独的更长时间；其它类型共用普通横幅时长。
+    var seconds = Number(ev && ev.kind === 'error' ? settings.errorToastSeconds : settings.toastSeconds)
     if (!isFinite(seconds) || seconds <= 0) return 0
     return Math.max(1000, Math.round(seconds * 1000))
   }
@@ -424,6 +428,7 @@
       var ttl = toastTtl(ev)
       if (ttl > 0) {
         card.__ttl = ttl
+        card.__remaining = ttl
         armDismiss(card)
       }
     } catch (e) {
@@ -434,27 +439,47 @@
   function armDismiss(card) {
     try {
       if (!card || card.__dismissed || card.__timerArmed) return
-      if (typeof document !== 'undefined' && document.hidden) {
-        // 人不在，先挂着；等回到窗口再开始倒计时
-        if (!card.__onVis) {
-          card.__onVis = function () {
-            try {
-              if (document.hidden) return
-              document.removeEventListener('visibilitychange', card.__onVis)
-              card.__onVis = null
-              armDismiss(card)
-            } catch (e) {
-              /* ignore */
-            }
-          }
-          document.addEventListener('visibilitychange', card.__onVis)
-        }
-        return
-      }
+      // 人不在就完全不计时；窗口回来时由 visibilitychange 同步器接着走剩余时间。
+      if (typeof document !== 'undefined' && document.hidden) return
       card.__timerArmed = true
+      card.__timerStarted = Date.now()
       card.__timer = setTimeout(function () {
+        card.__timer = null
+        card.__timerArmed = false
+        if (card.__dismissed) return
+        if (typeof document !== 'undefined' && document.hidden) {
+          card.__remaining = 0
+          return
+        }
         dismiss(card)
-      }, card.__ttl)
+      }, Math.max(0, Number(card.__remaining) || 0))
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  /**
+   * 窗口隐藏时冻结每张横幅的剩余时间，回来时接着计时。
+   * 只在可见状态下消耗停留时长；若隐藏前还没挂过（初始就隐藏），则保持完整时长。
+   */
+  function syncToastTimersOnVisibility() {
+    try {
+      var hidden = typeof document !== 'undefined' && document.hidden
+      for (var i = 0; i < liveToasts.length; i++) {
+        var card = liveToasts[i]
+        if (!card || card.__dismissed) continue
+        if (hidden) {
+          if (card.__timer) {
+            clearTimeout(card.__timer)
+            card.__timer = null
+            card.__timerArmed = false
+            var elapsed = Date.now() - (card.__timerStarted || Date.now())
+            card.__remaining = Math.max(0, (Number(card.__remaining) || 0) - elapsed)
+          }
+        } else if (card.__ttl > 0 && !card.__timerArmed && !card.__timer) {
+          armDismiss(card)
+        }
+      }
     } catch (e) {
       /* ignore */
     }
@@ -548,6 +573,7 @@
           playChime('approval', detail.soundPreset || settings.soundPreset, vol)
         }, 520)
       })
+      document.addEventListener('visibilitychange', syncToastTimersOnVisibility)
     } catch (e) {
       /* ignore */
     }
@@ -563,5 +589,22 @@
     document.addEventListener('DOMContentLoaded', boot, { once: true })
   } else {
     boot()
+  }
+
+  // 仅给仓库自带的冒烟测试提供纯函数钩子；正常页面不定义这个对象，不产生副作用。
+  try {
+    if (window.__DSH_TASK_NOTIFIER_TEST__ && typeof window.__DSH_TASK_NOTIFIER_TEST__ === 'object') {
+      window.__DSH_TASK_NOTIFIER_TEST__.api = {
+        seedFromConfig: seedFromConfig,
+        toastTtl: toastTtl,
+        shouldNotify: shouldNotify,
+        readSettings: readSettings,
+        armDismiss: armDismiss,
+        syncToastTimersOnVisibility: syncToastTimersOnVisibility,
+        liveToasts: liveToasts,
+      }
+    }
+  } catch (e) {
+    /* ignore */
   }
 })()

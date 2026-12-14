@@ -1,6 +1,6 @@
 {
   "name": "dsh-task-notifier",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DSH 任务通知器：任务完成 / 需要批准 / 需要你回答 / 出错时用横幅、提示音与系统通知提醒你，并在设置里提供「通知」页自由配置",
   "keywords": [
     "dsh",
@@ -18,14 +18,24 @@
     "./client": {
       "default": "./lib/client.js"
     },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
     "assets",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md"
   ],
+  "scripts": {
+    "test": "node test/smoke.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
   "license": "MIT",
   "dsh": {
     "bundle": {

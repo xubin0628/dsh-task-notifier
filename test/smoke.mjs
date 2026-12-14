@@ -53,7 +53,7 @@ const fakeRoot = {
   },
 }
 
-const plugin = (await import('../lib/index.js')).default
+const plugin = await import('../lib/index.js')
 assert.equal(plugin.name, 'dsh-task-notifier', 'plugin name')
 plugin.apply(fakeRoot, {})
 
@@ -302,12 +302,13 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   const keys = Object.keys(pageDefaults).sort()
   assert.deepEqual(
     keys,
-    ['banner', 'enabled', 'includeSubagents', 'onApproval', 'onDone', 'onError', 'onQuestion', 'sound', 'soundPreset', 'systemNotification', 'toastSeconds', 'volume'],
+    ['banner', 'enabled', 'errorToastSeconds', 'includeSubagents', 'onApproval', 'onDone', 'onError', 'onQuestion', 'sound', 'soundPreset', 'systemNotification', 'toastSeconds', 'volume'],
     '设置项集合固定',
   )
   assert.equal(pageDefaults.volume, 0.35, '默认音量')
   assert.equal(pageDefaults.soundPreset, 'chime', '默认音色')
   assert.equal(pageDefaults.toastSeconds, 8, '默认横幅停留秒数')
+  assert.equal(pageDefaults.errorToastSeconds, 15, '默认出错横幅停留秒数')
 }
 
 // ── 用例 15：客户端半区的交付契约 ─────────────────────────────────────────
@@ -317,7 +318,7 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   assert.match(page, /id:\s*"dsh-task-notifier"/, '模块 id 必须是包名')
   assert.match(page, /factory:\s*\(require\)/, 'factory 必须接收 require')
   assert.match(page, /require\("react"\)/, '需要 react')
-  assert.match(page, /@deepseek-ai\/dsh-client-ui-primitives/, '复用官方 UI 原语')
+  assert.match(page, /require\("@deepseek-ai\/dsh-client-ui-primitives\/client"\)/, '通过 0.3 推荐的 /client 入口复用官方 UI 原语')
   assert.match(page, /settings\.section/, '注册进「设置分区」槽位')
   assert.match(page, /exports\.apply\s*=/, '必须导出 apply')
   assert.match(page, /exports\.inject\s*=/, '必须导出 inject')
@@ -406,7 +407,7 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
     const fakeRequire = (id) => {
       if (failRequire) throw new Error(`blocked: ${id}`)
       if (id === 'react') return react
-      if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives
       throw new Error(`unexpected require: ${id}`)
     }
 
@@ -546,4 +547,93 @@ assert.equal(notifyCount(), 1, 'second identical event within coalesceMs is drop
   assert.equal(sse.ended, true, 'SSE connections closed on dispose')
 }
 
-console.log('smoke: all 20 cases passed')
+// ── 用例 21：宿主下发的两类横幅时长真正到达页面半区 ───────────────────────
+function loadNotifierRuntime() {
+  const store = new Map()
+  const document = { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {} }
+  const window = {
+    localStorage: {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    __DSH_TASK_NOTIFIER_TEST__: {},
+  }
+  const source = readFileSync(new URL('../assets/notifier-client.js', import.meta.url), 'utf8')
+  new Function('window', 'document', source)(window, document)
+  return { api: window.__DSH_TASK_NOTIFIER_TEST__.api, document, window, store }
+}
+{
+  const { api } = loadNotifierRuntime()
+  assert.equal(typeof api.toastTtl, 'function', '测试钩子可用')
+  api.seedFromConfig({ toastDurationMs: 8000, errorToastDurationMs: 15000, volume: 0.35 })
+  assert.equal(api.toastTtl({ kind: 'done' }), 8000, '普通通知使用 toastDurationMs')
+  assert.equal(api.toastTtl({ kind: 'error' }), 15000, '出错通知使用 errorToastDurationMs，而不是被忽略')
+  api.seedFromConfig({ toastDurationMs: 5000, errorToastDurationMs: 21000 })
+  assert.equal(api.toastTtl({ kind: 'approval' }), 5000)
+  assert.equal(api.toastTtl({ kind: 'error' }), 21000)
+  assert.equal(api.readSettings().errorToastSeconds, 15, '旧 localStorage 没有新字段时回落到默认 15 秒')
+  console.log('ok   distinct error toast duration is wired end to end')
+}
+
+// ── 用例 22：窗口不可见时暂停计时，回来接着剩余时长，绝不在后台偷偷消失 ───
+{
+  const savedSetTimeout = globalThis.setTimeout
+  const savedClearTimeout = globalThis.clearTimeout
+  const savedNow = Date.now
+  let now = 1000
+  let nextId = 0
+  const timers = new Map()
+  globalThis.setTimeout = (fn, ms) => {
+    const id = ++nextId
+    timers.set(id, { fn, ms })
+    return id
+  }
+  globalThis.clearTimeout = (id) => { timers.delete(id) }
+  Date.now = () => now
+  try {
+    const { api, document } = loadNotifierRuntime()
+    document.hidden = false
+    const card = {
+      __dismissed: false,
+      __timer: null,
+      __timerArmed: false,
+      __ttl: 8000,
+      __remaining: 8000,
+      classList: { remove() {}, add() {} },
+      remove() {},
+    }
+    api.liveToasts.push(card)
+    api.armDismiss(card)
+    assert.equal(timers.size, 1, '可见时启动计时')
+    assert.equal([...timers.values()][0].ms, 8000)
+
+    now += 3000
+    document.hidden = true
+    api.syncToastTimersOnVisibility()
+    assert.equal(timers.size, 0, '隐藏后立刻冻结计时')
+    assert.equal(card.__timerArmed, false)
+    assert.ok(Math.abs(card.__remaining - 5000) <= 1, `隐藏时只消耗已可见的 3 秒，剩余 ${card.__remaining}`)
+
+    now += 60000
+    api.syncToastTimersOnVisibility()
+    assert.equal(timers.size, 0, '隐藏期间不计时')
+    assert.ok(Math.abs(card.__remaining - 5000) <= 1, '隐藏期间剩余时间不变')
+
+    document.hidden = false
+    api.syncToastTimersOnVisibility()
+    assert.equal(timers.size, 1, '回到可见后恢复计时')
+    assert.ok(Math.abs([...timers.values()][0].ms - 5000) <= 1, '恢复的是剩余时长而非完整重来')
+    ;[...timers.values()][0].fn()
+    assert.equal(card.__dismissed, true, '可见时间用完后正常消失')
+    assert.equal(api.liveToasts.length, 0)
+    console.log('ok   hidden window pauses and resumes toast timers')
+  } finally {
+    globalThis.setTimeout = savedSetTimeout
+    globalThis.clearTimeout = savedClearTimeout
+    Date.now = savedNow
+  }
+}
+
+console.log('smoke: all 22 cases passed')
